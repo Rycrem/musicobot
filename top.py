@@ -376,6 +376,19 @@ def meme_artiste(artiste, *noms):
     return False
 
 
+def artiste_cite(artiste, titre, chaine=None):
+    """L'artiste Deezer est-il nommé dans le titre de la vidéo, ou dans le nom de sa chaîne (même collé :
+    « FrancisCabrelVEVO ») ?"""
+    import bibliotheque
+    cible = bibliotheque.base(bibliotheque.artiste_principal(artiste))
+    if not cible:
+        return False
+    if bibliotheque.contient(bibliotheque.base(titre or "", parentheses=True), cible):
+        return True
+    collee = bibliotheque.base(bibliotheque.nom_chaine(chaine or "")).replace(" ", "")
+    return len(cible.replace(" ", "")) >= 5 and cible.replace(" ", "") in collee
+
+
 def choix_music(artiste, titre, duree):
     """Choix parmi les chansons de YouTube Music (pistes audio officielles « Artiste - Topic »,
     publiées par les maisons de disques) : même titre, même artiste, sans live ni remix dans le
@@ -419,7 +432,8 @@ def choix_video(artiste, titre, duree):
     """Recherche YouTube classique, si YouTube Music n'a rien donné : un résultat dont le titre
     contient celui du morceau, sans live, clip, paroles, remix… (sauf si Deezer le dit aussi),
     et à TOLERANCE_DUREE secondes près de la durée Deezer ; hors de la chaîne de l'artiste,
-    au moins VUES_MIN vues. De préférence sur la chaîne de l'artiste, puis la plus vue. Aucun résultat sûr : None (morceau non téléchargé, retenté la fois suivante)."""
+    l'artiste doit être nommé dans le titre de la vidéo (sinon c'est peut-être une autre chanson du même
+    nom) et la vidéo avoir au moins VUES_MIN vues (un nombre de vues inconnu ne suffit pas). De préférence sur la chaîne de l'artiste, puis la plus vue. Aucun résultat sûr : None (morceau non téléchargé, retenté la fois suivante)."""
     import bibliotheque
     attendus = marqueurs(titre)
 
@@ -430,14 +444,20 @@ def choix_video(artiste, titre, duree):
                     and bibliotheque.titre_correspond(titre, v.get("title") or "")):
                 continue
             officielle = meme_artiste(artiste, v.get("channel"))
+            if not officielle and not artiste_cite(artiste, v.get("title"), v.get("channel")):
+                continue   # même titre, autre artiste : une autre chanson (« L'ombre au tableau » n'est pas que de Cabrel)
             vues = v.get("view_count")
-            if not officielle and vues is not None and vues < VUES_MIN:
-                continue   # mise en ligne confidentielle d'un inconnu : pas assez sûre
+            if not officielle and (vues is None or vues < VUES_MIN):
+                continue   # mise en ligne confidentielle d'un inconnu, ou nombre de vues inconnu : pas assez sûre
             bonnes.append((officielle, vues or 0, v))
         if not bonnes:
             return None
         # La chaîne de l'artiste d'abord, puis la plus vue
-        return max(bonnes, key=lambda b: (b[0], b[1]))[2]
+        officielle, vues, v = max(bonnes, key=lambda b: (b[0], b[1]))
+        origine = "chaîne de l'artiste" if officielle else "hors chaîne de l'artiste"
+        dl.log(f"  YouTube : {v.get('title')} ({v.get('channel')}, {origine}, "
+               f"{v.get('duration')} s / Deezer {duree} s, {vues} vues)")
+        return v
     return choisir
 
 
