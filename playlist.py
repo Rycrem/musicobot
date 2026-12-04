@@ -44,6 +44,8 @@ SEULEMENT_MA_CHAINE = env_bool("SEULEMENT_MA_CHAINE", False)
 INTERVALLE_HEURES = float(os.environ.get("INTERVALLE_HEURES", "0"))  # 0 = une seule passe
 PAUSE_REQUETES = float(os.environ.get("PAUSE_REQUETES", "0"))  # pause (s) entre requêtes YouTube
 PAUSE_VIDEOS = float(os.environ.get("PAUSE_VIDEOS", "0"))  # pause (s) avant chaque téléchargement
+LISSAGE_PARALLELE = max(1, min(int(os.environ.get("LISSAGE_PARALLELE", "2")), 4))  # musiques lissées en même temps, pendant que les suivantes se téléchargent
+RECHERCHE_ANTICIPEE = max(0, min(int(os.environ.get("RECHERCHE_ANTICIPEE", "2")), 5))  # recherches YouTube des musiques suivantes lancées d'avance (0 = désactivé)
 SESSION_MAX = int(os.environ.get("SESSION_MAX", "300"))     # nouvelle session YouTube toutes les N musiques
 BLOCAGE_SEUIL = int(os.environ.get("BLOCAGE_SEUIL", "5"))   # échecs d'affilée = session bloquée
 BLOCAGE_PAUSE_MIN = float(os.environ.get("BLOCAGE_PAUSE_MIN", "10"))  # pause si une nouvelle session ne suffit pas
@@ -401,10 +403,14 @@ def nettoyer_annulation(dossier):
                 pass
 
 
+_verrou_cookies = threading.Lock()   # plusieurs sessions yt-dlp (recherches d'avance) ne doivent pas écrire cookies.txt en même temps
+
+
 def fermer(ydl):
     """Ferme une session yt-dlp ; une erreur d'écriture de cookies.txt ne doit rien casser."""
     try:
-        ydl.close()
+        with _verrou_cookies:
+            ydl.close()
     except Exception as e:  # noqa: BLE001
         log(f"ATTENTION : impossible de mettre à jour {FICHIER_COOKIES} ({e}). "
             "Vérifie que le dossier config est modifiable.")
@@ -440,6 +446,139 @@ def doit_choisir(entree):
     pour YouTube Music d'abord) ; sinon son URL est téléchargée telle quelle. Oublier « recherches » faisait
     télécharger les 5 résultats de chaque recherche."""
     return bool(entree.get("choisir") or entree.get("recherches"))
+
+
+class JournalDiffere:
+    """Journal d'une recherche lancée d'avance : garde les messages, rejoués dans le vrai journal quand la musique
+    arrive. Sans cela, l'erreur d'une recherche en avance serait comptée pour la musique en cours de téléchargement."""
+
+    def __init__(self):
+        self.messages = []
+        self.perime = False
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        self.messages.append(("info", msg))
+
+    def warning(self, msg):
+        self.messages.append(("warning", msg))
+
+    def error(self, msg):
+        self.messages.append(("error", msg))
+
+    def rejouer(self, journal):
+        for niveau, msg in self.messages:
+            getattr(journal, niveau)(msg)
+
+
+class RechercheAnticipee:
+    """Cherche sur YouTube les musiques suivantes pendant que la courante se télécharge : la recherche (et le choix
+    de la bonne vidéo) n'attend plus la fin du téléchargement et du traitement de la précédente."""
+
+    def __init__(self, entrees, profondeur=None):
+        self.entrees = entrees
+        self.profondeur = RECHERCHE_ANTICIPEE if profondeur is None else profondeur
+        self.futurs = {}
+        self.soumis = set()   # une recherche d'avance par musique : un nouvel essai (après un blocage) cherche en direct
+        self.pool = ThreadPoolExecutor(max_workers=self.profondeur) if self.profondeur else None
+
+    @staticmethod
+    def _chercher(entree):
+        diffe = JournalDiffere()
+        try:
+            return "ok", choisir_video(entree, diffe), diffe
+        except BaseException as e:  # noqa: BLE001 — relancée telle quelle quand la musique arrive
+            return "erreur", e, diffe
+
+    def lancer(self, i):
+        """Lance la recherche des musiques qui suivent la n°i."""
+        if not self.pool:
+            return
+        for j in range(i + 1, min(i + 1 + self.profondeur, len(self.entrees))):
+            if j not in self.soumis and doit_choisir(self.entrees[j]):
+                self.soumis.add(j)
+                self.futurs[j] = self.pool.submit(self._chercher, self.entrees[j])
+
+    def obtenir(self, i, journal):
+        """URL de la musique n°i : résultat de la recherche d'avance si elle existe, sinon recherche directe."""
+        futur = self.futurs.pop(i, None)
+        if futur is None:
+            return choisir_video(self.entrees[i], journal)
+        statut, valeur, diffe = futur.result()
+        diffe.rejouer(journal)
+        if statut == "erreur":
+            raise valeur
+        return valeur
+
+    def arreter(self):
+        if self.pool:
+            self.pool.shutdown(wait=False, cancel_futures=True)
+
+
+class LissageArriere:
+    """Lisse le volume des musiques dans des fils à part, pendant que les suivantes se téléchargent : le lissage
+    (réencodage, plusieurs dizaines de secondes sur un NAS) ne retarde plus la musique d'après."""
+
+    def __init__(self, titre, suivi=None, travailleurs=None):
+        import queue
+        self.titre = titre
+        self.suivi = suivi
+        self.file = queue.Queue()
+        self.restantes = 0
+        self.verrou = threading.Lock()
+        self.fils = [threading.Thread(target=self._boucle, daemon=True, name="lissage")
+                     for _ in range(travailleurs or LISSAGE_PARALLELE)]
+        for f in self.fils:
+            f.start()
+
+    def ajouter(self, chemin):
+        with self.verrou:
+            self.restantes += 1
+        self.file.put(chemin)
+
+    def _boucle(self):
+        while True:
+            chemin = self.file.get()
+            if chemin is None:
+                return
+            try:
+                if not (self.suivi and self.suivi.annule):
+                    self._lisser(chemin)
+            finally:
+                with self.verrou:
+                    self.restantes -= 1
+
+    def _lisser(self, chemin):
+        nom = os.path.basename(chemin)
+        try:
+            r = loudness.lisser(chemin, cible=CIBLE_LUFS)
+            if r.statut == "lisse":
+                log(f"[{self.titre}] Volume lissé : {r.avant:.1f} -> {r.apres:.1f} LUFS (cible {CIBLE_LUFS:g}) : {nom}")
+            elif r.statut == "deja":
+                log(f"[{self.titre}] Volume déjà au bon niveau ({r.avant:.1f} LUFS) : {nom}")
+            elif r.statut == "echec":   # la musique reste telle quelle : le script de lissage la rattrapera
+                log(f"[{self.titre}] Lissage du volume impossible de {nom} : {r.message}")
+        except Exception as e:  # noqa: BLE001
+            log(f"[{self.titre}] Lissage du volume impossible de {nom} : {e}")
+
+    def terminer(self):
+        """Attend la fin des lissages en cours ; une annulation abandonne ceux qui n'ont pas commencé."""
+        try:
+            while True:
+                with self.verrou:
+                    n = self.restantes
+                if n <= 0:
+                    break
+                if self.suivi:
+                    self.suivi.maj(etat=f"Lissage du volume ({n} restante{'s' if n > 1 else ''})")
+                time.sleep(0.5)
+        finally:
+            for _ in self.fils:
+                self.file.put(None)
+            for f in self.fils:
+                f.join()
 
 
 def choisir_video(entree, journal):
@@ -558,6 +697,10 @@ def telecharger(url, suivi=None, entrees=None, titre=None, dossier=None):
     fichiers = []   # [(chemin, id YouTube)] des nouveaux fichiers de la bibliothèque
     classement = {"rangees": 0, "non_classees": 0}
 
+    # Lissage du volume en arrière-plan : la musique suivante se télécharge pendant que celle-ci est lissée
+    lissage = LissageArriere(titre, suivi) if NORMALISER and FORMAT in ("m4a", "mp3") else None
+    recherche = RechercheAnticipee(entrees)
+
     class Rangement(yt_dlp.postprocessor.PostProcessor):
         def run(self, info):
             if suivi:
@@ -566,35 +709,28 @@ def telecharger(url, suivi=None, entrees=None, titre=None, dossier=None):
                 r = RANGEMENT(info["filepath"], info, courante.get("deezer"), courante.get("categorie"))
             except Exception as e:  # noqa: BLE001 — la musique reste téléchargée, /ranger la rattrapera
                 log(f"[{titre}] Rangement impossible de {os.path.basename(info['filepath'])} : {e}")
+                if lissage:
+                    lissage.ajouter(info["filepath"])
                 return [], info
             info["filepath"] = r["chemin"]
             classement["rangees" if r["classee"] else "non_classees"] += 1
             if r["nouveau"]:   # pas un doublon d'une musique déjà présente
                 fichiers.append((r["chemin"], info.get("id")))
+                if lissage:   # lissé une fois rangé : un doublon (supprimé par le rangement) n'est pas lissé pour rien
+                    lissage.ajouter(r["chemin"])
             return [], info
 
-    class Lissage(yt_dlp.postprocessor.PostProcessor):
+    class Lissage(yt_dlp.postprocessor.PostProcessor):   # sans rangement : le fichier téléchargé est lissé tel quel
         def run(self, info):
-            if suivi:
-                suivi.maj(etat="Lissage du volume")
-            try:
-                r = loudness.lisser(info["filepath"], cible=CIBLE_LUFS)
-                if r.statut == "lisse":
-                    log(f"[{titre}] Volume lissé : {r.avant:.1f} -> {r.apres:.1f} LUFS (cible {CIBLE_LUFS:g})")
-                elif r.statut == "deja":
-                    log(f"[{titre}] Volume déjà au bon niveau ({r.avant:.1f} LUFS)")
-                elif r.statut == "echec":   # la musique reste telle quelle : le script de lissage la rattrapera
-                    log(f"[{titre}] Lissage du volume impossible de {os.path.basename(info['filepath'])} : {r.message}")
-            except Exception as e:  # noqa: BLE001
-                log(f"[{titre}] Lissage du volume impossible de {os.path.basename(info['filepath'])} : {e}")
+            lissage.ajouter(info["filepath"])
             return [], info
 
     def session():
         ydl = yt_dlp.YoutubeDL(opts)
-        if NORMALISER and FORMAT in ("m4a", "mp3"):   # avant le rangement, qui écrit ensuite les tags définitifs
-            ydl.add_post_processor(Lissage(), when="after_move")
         if RANGEMENT:
             ydl.add_post_processor(Rangement(), when="after_move")
+        elif lissage:
+            ydl.add_post_processor(Lissage(), when="after_move")
         return ydl
 
     opts = options_communes(journal) | options_format() | {
@@ -644,8 +780,9 @@ def telecharger(url, suivi=None, entrees=None, titre=None, dossier=None):
             nb_erreurs, nb_ok = len(journal.erreurs), len(telechargees)
             journal.perime = False
             courante.update(deezer=entree.get("deezer"), categorie=entree.get("categorie"))
+            recherche.lancer(i)   # cherche déjà les musiques suivantes pendant que celle-ci se télécharge
             try:
-                adresse = choisir_video(entree, journal) if doit_choisir(entree) else url_video(entree)
+                adresse = recherche.obtenir(i, journal) if doit_choisir(entree) else url_video(entree)
                 if adresse:
                     ydl.extract_info(adresse, download=True)
             except AucuneVideo as e:
@@ -752,6 +889,9 @@ def telecharger(url, suivi=None, entrees=None, titre=None, dossier=None):
         echecs = list(echecs.values())
     finally:
         fermer(ydl)
+        recherche.arreter()
+        if lissage:
+            lissage.terminer()
     telechargees.discard(None)
     if annule:
         nettoyer_annulation(dossier)
