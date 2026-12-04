@@ -18,6 +18,8 @@ x-reglages: &reglages
   MAJ_BRANCHE: main          # branche suivie (ex. ugreen pour une branche propre à ton NAS)
   FORMAT: m4a                # m4a (rapide) | mp3 | mp4
   NORMALISER: "1"            # 1 = lisse le volume de chaque musique (réencode une fois, un peu plus lent) ; 0 = désactivé
+  LISSAGE_PARALLELE: "2"     # musiques lissées en même temps, pendant que les suivantes se téléchargent (1 à 4)
+  RECHERCHE_ANTICIPEE: "2"   # recherches YouTube des musiques suivantes lancées d'avance (0 = désactivé)
   CIBLE_LUFS: "-14"          # niveau visé par le lissage (-14 = YouTube / Spotify ; -16 = plus doux)
   SEULEMENT_MA_CHAINE: "0"   # 0 = télécharge toutes les vidéos ; 1 = seulement celles de ta chaîne
   TZ: Europe/Paris

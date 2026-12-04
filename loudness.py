@@ -46,7 +46,10 @@ class Resultat:
 
 
 def _executer(args, timeout=900):
-    return subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-y", *args],
+    # Priorité basse : le lissage tourne pendant que la musique suivante se télécharge, qui ne doit pas être ralentie.
+    nice = shutil.which("nice")
+    prefixe = [nice, "-n", "10"] if nice else []
+    return subprocess.run([*prefixe, FFMPEG, "-hide_banner", "-nostats", "-y", *args],
                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout)
 
