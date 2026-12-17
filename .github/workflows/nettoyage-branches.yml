@@ -20,11 +20,15 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # Nom de branche passé par l'environnement, jamais collé dans le script
+      # (un nom comme a$(commande) serait sinon exécuté par le shell)
+      BRANCHE_PR: ${{ github.event.pull_request.head.ref }}
+      SHA_PR: ${{ github.event.pull_request.head.sha }}
     steps:
       - name: Supprimer les branches fusionnées
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            printf '%s %s\n' "${{ github.event.pull_request.head.ref }}" "${{ github.event.pull_request.head.sha }}" > branches.txt
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            printf '%s %s\n' "$BRANCHE_PR" "$SHA_PR" > branches.txt
           else
             gh pr list --state merged --limit 200 --json headRefName,headRefOid,isCrossRepository \
               --jq '.[] | select(.isCrossRepository | not) | "\(.headRefName) \(.headRefOid)"' > branches.txt
