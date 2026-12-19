@@ -5,18 +5,29 @@ Tout se pilote avec des commandes Discord ; le bot tourne dans Docker en permane
 
 > Guide complet pas à pas (installation, Discord, dépannage) : **[Guide-bot-musique.pdf](Guide-bot-musique.pdf)**
 
+![Fonctionnement du bot : Discord, l'appli mobile et les planificateurs alimentent une file unique ; la musique est téléchargée depuis YouTube, reconnue sur Deezer puis rangée dans le dossier music du NAS](docs/images/architecture.png)
+
 ## Fonctionnalités
 
 - **`/add <lien>`** : télécharge une vidéo ou une playlist YouTube entière (audio m4a avec titre, artiste et pochette intégrés).
 - **`/chanson <titre>`** : télécharge une chanson à partir de son nom, avec ou sans l'artiste (« master of puppets », « metallica master of puppets »), sans chercher le lien YouTube. Le bot propose les chansons trouvées sur Deezer dans une liste (artiste et son nombre de fans, album, durée, lien ▶ pour écouter un extrait de 30 s sur Deezer) : la version studio d'abord, les lives et remixes à part. La chanson choisie est rangée dans `Artiste/Album/`, comme avec `/artiste`.
 - **`/artiste <nom> [nombre]`** : toute la discographie studio d'un artiste (albums complets, EP, singles, sans doublons), ou ses N titres les plus populaires. Chaque titre est pris sur son album studio d'origine, avant les singles, best-of et éditions deluxe ; les albums live et les lives, démos ou remixes des bonus sont écartés. Le bot propose d'abord les artistes trouvés sur Deezer dans une liste (vrai nom pour les artistes solo, nombre d'albums, de titres et de fans) ; une fois le bon choisi, il affiche une fiche du téléchargement (visible de toi seul) avec la photo de l'artiste et un lien vers sa chaîne YouTube. Le bouton « Annuler le téléchargement » l'arrête ; si le dossier de l'artiste a été créé par ce téléchargement, il est supprimé. Le vrai nom et la chaîne YouTube viennent de MusicBrainz, quand l'artiste y est référencé.
 - **`/top`** : top 10 du jour France, USA et Monde (classements Deezer), aussi téléchargé automatiquement chaque soir.
-- **`/suivre <lien>`** : suit une playlist ; ses nouvelles musiques sont téléchargées automatiquement (vérification toutes les 6 h).
+- **`/suivre <lien>`** : suit une playlist ; ses nouvelles musiques sont téléchargées automatiquement (vérification toutes les 6 h). `/suivies` liste les playlists suivies, `/retirer <numéro>` en arrête une, `/verifier` force la vérification.
 - **`/ranger`** : range les musiques déjà présentes par artiste et album (voir [Organisation des musiques](#organisation-des-musiques)).
 - **`/update`** : avancement en direct (pourcentage global, musique en cours, vitesse, file d'attente) ; un bouton annule le téléchargement en cours et une liste permet de retirer un lien de la file d'attente.
 - Musiques déjà présentes sautées, erreurs sautées sans arrêter la playlist.
 - Gestion des limites de YouTube : nouvelle session automatique, pause et reprise en cas de blocage anti-robot, prise en charge d'un `cookies.txt`.
 - Discret : toutes les commandes et réponses ne sont visibles que par la personne qui les utilise.
+- **`/help`** : rappel de toutes les commandes.
+
+### Aperçu dans Discord
+
+Les images ci-dessous reproduisent les réponses du bot (textes et champs repris du code) avec un artiste fictif.
+
+| `/chanson` : choix de la version | `/artiste` : fiche du téléchargement | `/update` : suivi en direct |
+|---|---|---|
+| ![Réponse de /chanson : liste des chansons trouvées sur Deezer avec leurs fans, album et durée](docs/images/discord-chanson.png) | ![Fiche de /artiste : vrai nom, albums, fans Deezer, chaîne YouTube, statut et bouton d'annulation](docs/images/discord-artiste.png) | ![Suivi /update : barre d'avancement, musique en cours, vitesse, temps restant et file d'attente](docs/images/discord-update.png) |
 
 ## Installation rapide
 
@@ -167,6 +178,8 @@ Sans cette tâche, rien ne change : les titres apparaissent à la réindexation 
 | `entrypoint.sh` | Démarrage avec le propriétaire du dossier music (droits des fichiers) |
 | `maj-code.sh` | Mise à jour depuis GitHub à chaque démarrage du conteneur |
 | `requirements.txt` | Versions de yt-dlp et discord.py |
+| `reprise.py` | Sauvegarde et reprise de la file d'attente après un redémarrage |
+| `docs/images/` | Images de ce README |
 
 ## Mise à jour
 
@@ -192,6 +205,8 @@ Mise à jour : 4d18dda -> 635af0f
 Pour mettre yt-dlp à jour (par exemple quand YouTube renvoie des erreurs), monte sa version dans [`requirements.txt`](requirements.txt) (numéro pris sur [pypi.org/project/yt-dlp](https://pypi.org/project/yt-dlp/)) puis redémarre.
 
 ### Branche `ugreen` : réglages propres à ton NAS
+
+![Chemin d'une modification : PR features/…, main, fusion automatique dans ugreen, puis mise à jour au redémarrage du conteneur](docs/images/mise-a-jour.png)
 
 Le NAS peut suivre une branche dédiée, `ugreen`, pour y mettre ce qui ne concerne que lui (chemin du dossier music, réglages…) sans toucher à `main`.
 
