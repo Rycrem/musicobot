@@ -45,6 +45,8 @@ INTERVALLE_HEURES = float(os.environ.get("INTERVALLE_HEURES", "0"))  # 0 = une s
 PAUSE_REQUETES = float(os.environ.get("PAUSE_REQUETES", "0"))  # pause (s) entre requêtes YouTube
 PAUSE_VIDEOS = float(os.environ.get("PAUSE_VIDEOS", "0"))  # pause (s) avant chaque téléchargement
 LISSAGE_PARALLELE = max(1, min(int(os.environ.get("LISSAGE_PARALLELE", "2")), 4))  # musiques lissées en même temps, pendant que les suivantes se téléchargent
+LISSAGE_FENETRE = os.environ.get("LISSAGE_FENETRE", "").strip()  # plage HH:MM-HH:MM où le volume est lissé (ex. 02:00-07:00) ; vide = tout le temps
+FICHIER_LISSAGE_ATTENTE = os.environ.get("FICHIER_LISSAGE_ATTENTE", "/config/lissage_en_attente.txt")  # musiques à lisser la nuit prochaine
 RECHERCHE_ANTICIPEE = max(0, min(int(os.environ.get("RECHERCHE_ANTICIPEE", "2")), 5))  # recherches YouTube des musiques suivantes lancées d'avance (0 = désactivé)
 SESSION_MAX = int(os.environ.get("SESSION_MAX", "300"))     # nouvelle session YouTube toutes les N musiques
 BLOCAGE_SEUIL = int(os.environ.get("BLOCAGE_SEUIL", "5"))   # échecs d'affilée = session bloquée
@@ -517,6 +519,143 @@ class RechercheAnticipee:
             self.pool.shutdown(wait=False, cancel_futures=True)
 
 
+# ---------------- Lissage de nuit ----------------
+# Le lissage (réencodage ffmpeg) fait swapper un NAS modeste : en journée il est reporté, les musiques téléchargées sont
+# notées dans FICHIER_LISSAGE_ATTENTE et lissées la nuit, dans la plage LISSAGE_FENETRE, par bot.py (boucle_lissage).
+
+def _lire_fenetre(texte):
+    """(début, fin) en minutes depuis minuit pour « HH:MM-HH:MM » (peut passer minuit), ou None si vide ou invalide."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", (texte or "").strip())
+    if not m or int(m[1]) > 23 or int(m[3]) > 23 or int(m[2]) > 59 or int(m[4]) > 59:
+        return None
+    debut, fin = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
+    return None if debut == fin else (debut, fin)
+
+
+FENETRE_LISSAGE = _lire_fenetre(LISSAGE_FENETRE)
+
+
+def dans_fenetre_lissage(maintenant=None):
+    """Vrai si le lissage peut tourner maintenant (toujours vrai sans fenêtre, ou avec une fenêtre invalide)."""
+    if not FENETRE_LISSAGE:
+        return True
+    t = maintenant or datetime.now()
+    minute = t.hour * 60 + t.minute
+    debut, fin = FENETRE_LISSAGE
+    return debut <= minute < fin if debut < fin else (minute >= debut or minute < fin)
+
+
+def secondes_avant_fenetre(maintenant=None):
+    """0 dans la fenêtre, sinon le nombre de secondes jusqu'à son début."""
+    if dans_fenetre_lissage(maintenant):
+        return 0.0
+    t = maintenant or datetime.now()
+    debut = FENETRE_LISSAGE[0]
+    cible = t.replace(hour=debut // 60, minute=debut % 60, second=0, microsecond=0)
+    if cible <= t:
+        cible += timedelta(days=1)
+    return (cible - t).total_seconds()
+
+
+def reporter_lissage(chemin):
+    """Note une musique à lisser plus tard (ajout d'une ligne : sans risque avec plusieurs processus)."""
+    try:
+        os.makedirs(os.path.dirname(FICHIER_LISSAGE_ATTENTE) or ".", exist_ok=True)
+        with open(FICHIER_LISSAGE_ATTENTE, "a", encoding="utf-8") as f:
+            f.write(chemin + "\n")
+        return True
+    except OSError as e:
+        log(f"Impossible de noter {os.path.basename(chemin)} pour le lissage de nuit : {e}")
+        return False
+
+
+def lire_lissage_en_attente():
+    """Chemins à lisser, dans l'ordre, sans doublon."""
+    try:
+        with open(FICHIER_LISSAGE_ATTENTE, encoding="utf-8") as f:
+            return list(dict.fromkeys(ligne.strip() for ligne in f if ligne.strip()))
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        log(f"Lecture de {FICHIER_LISSAGE_ATTENTE} impossible : {e}")
+        return []
+
+
+def retirer_lissage_en_attente(faits):
+    """Retire les chemins traités (fichier temporaire puis renommage : jamais de fichier à moitié écrit)."""
+    restants = [c for c in lire_lissage_en_attente() if c not in faits]
+    try:
+        tmp = FICHIER_LISSAGE_ATTENTE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("".join(c + "\n" for c in restants))
+        os.replace(tmp, FICHIER_LISSAGE_ATTENTE)
+    except OSError as e:
+        log(f"Écriture de {FICHIER_LISSAGE_ATTENTE} impossible : {e}")
+
+
+def lisser_exclusif(chemin):
+    """loudness.lisser, avec au plus LISSAGE_PARALLELE lissages à la fois dans tout le conteneur : le bot, ses processus
+    de téléchargement et le lissage de nuit se partagent les mêmes places (verrous sur des fichiers de /tmp)."""
+    try:
+        import fcntl
+    except ImportError:   # pas de verrous (hors Linux) : on lisse sans limite commune
+        return loudness.lisser(chemin, cible=CIBLE_LUFS)
+    while True:
+        for i in range(LISSAGE_PARALLELE):
+            try:
+                verrou = open(f"/tmp/musicobot-lissage-{i}.lock", "w")
+            except OSError:   # /tmp inaccessible : on lisse sans verrou plutôt que de ne rien faire
+                return loudness.lisser(chemin, cible=CIBLE_LUFS)
+            try:
+                fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                verrou.close()
+                continue
+            try:
+                return loudness.lisser(chemin, cible=CIBLE_LUFS)
+            finally:
+                verrou.close()   # libère la place
+        time.sleep(1)
+
+
+def lisser_et_journaliser(chemin, prefixe):
+    """Lisse une musique et écrit le résultat dans les journaux. Ne lève jamais d'exception."""
+    nom = os.path.basename(chemin)
+    try:
+        r = lisser_exclusif(chemin)
+        if r.statut == "lisse":
+            log(f"{prefixe}Volume lissé : {r.avant:.1f} -> {r.apres:.1f} LUFS (cible {CIBLE_LUFS:g}) : {nom}")
+        elif r.statut == "deja":
+            log(f"{prefixe}Volume déjà au bon niveau ({r.avant:.1f} LUFS) : {nom}")
+        elif r.statut == "echec":   # la musique reste telle quelle : le script de lissage la rattrapera
+            log(f"{prefixe}Lissage du volume impossible de {nom} : {r.message}")
+        return r
+    except Exception as e:  # noqa: BLE001
+        log(f"{prefixe}Lissage du volume impossible de {nom} : {e}")
+        return None
+
+
+def lisser_en_attente(arret=None):
+    """Lisse les musiques reportées, une à la fois, tant qu'on est dans la fenêtre. Renvoie (traitées, restantes).
+    Bloquant : à appeler depuis un thread (asyncio.to_thread). `arret` : threading.Event pour s'interrompre."""
+    chemins = lire_lissage_en_attente()
+    if not chemins:
+        return 0, 0
+    log(f"Lissage de nuit : {len(chemins)} musique(s) en attente.")
+    faits = set()
+    for chemin in chemins:
+        if not dans_fenetre_lissage() or (arret is not None and arret.is_set()):
+            break
+        if os.path.exists(chemin):   # absente : déplacée ou supprimée depuis, rien à lisser
+            lisser_et_journaliser(chemin, "[nuit] ")
+        faits.add(chemin)
+    retirer_lissage_en_attente(faits)
+    restantes = len(chemins) - len(faits)
+    log(f"Lissage de nuit : {len(faits)} traitée(s), {restantes} reportée(s) à la nuit suivante." if restantes
+        else f"Lissage de nuit terminé : {len(faits)} musique(s) traitée(s).")
+    return len(faits), restantes
+
+
 class LissageArriere:
     """Lisse le volume des musiques dans des fils à part, pendant que les suivantes se téléchargent : le lissage
     (réencodage, plusieurs dizaines de secondes sur un NAS) ne retarde plus la musique d'après."""
@@ -551,17 +690,11 @@ class LissageArriere:
                     self.restantes -= 1
 
     def _lisser(self, chemin):
-        nom = os.path.basename(chemin)
-        try:
-            r = loudness.lisser(chemin, cible=CIBLE_LUFS)
-            if r.statut == "lisse":
-                log(f"[{self.titre}] Volume lissé : {r.avant:.1f} -> {r.apres:.1f} LUFS (cible {CIBLE_LUFS:g}) : {nom}")
-            elif r.statut == "deja":
-                log(f"[{self.titre}] Volume déjà au bon niveau ({r.avant:.1f} LUFS) : {nom}")
-            elif r.statut == "echec":   # la musique reste telle quelle : le script de lissage la rattrapera
-                log(f"[{self.titre}] Lissage du volume impossible de {nom} : {r.message}")
-        except Exception as e:  # noqa: BLE001
-            log(f"[{self.titre}] Lissage du volume impossible de {nom} : {e}")
+        if not dans_fenetre_lissage():   # en journée : plus tard, pour ne pas ralentir le NAS
+            if reporter_lissage(chemin):
+                log(f"[{self.titre}] Lissage du volume reporté à la nuit ({LISSAGE_FENETRE}) : {os.path.basename(chemin)}")
+            return
+        lisser_et_journaliser(chemin, f"[{self.titre}] ")
 
     def terminer(self):
         """Attend la fin des lissages en cours ; une annulation abandonne ceux qui n'ont pas commencé."""
