@@ -7,8 +7,10 @@ x-commun: &commun
   # PUID / PGID dans environment, ex. PUID: "1000" et PGID: "10".
   # Plafond mémoire du conteneur (swap compris) : le NAS ne swappe plus quand ffmpeg, deno ou python gonflent ;
   # au pire le conteneur redémarre tout seul (restart) et la file reprend (reprise.py).
-  mem_limit: 1536m
-  memswap_limit: 1536m
+  # 768 Mo : le bot pèse ~55 Mo au repos, ffmpeg et deno quelques centaines de Mo en pointe. Le NAS a 2 Go de RAM (DS423) :
+  # un plafond plus haut ne protégerait plus DSM. À monter seulement si les journaux montrent des redémarrages par manque de mémoire.
+  mem_limit: 768m
+  memswap_limit: 768m
   volumes:
     # À ADAPTER : chemin de ton dossier music sur le NAS
     - /volume1/partage/music:/music

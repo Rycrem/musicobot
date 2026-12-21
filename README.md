@@ -103,7 +103,7 @@ résultat est contrôlé (durée, niveau) avant de remplacer l'original ; au moi
   (`nice`) et le disque (`ionice`). Les journaux disent « reporté à la nuit » puis « Lissage de nuit : … ». Ce qui n'a pas pu être
   lissé avant 07:00 reprend la nuit suivante. `LISSAGE_FENETRE: ""` : retour au lissage immédiat. La plage peut passer minuit
   (`23:00-06:00`).
-- **Mémoire** : le conteneur est plafonné à 1,5 Go, swap compris (`mem_limit` / `memswap_limit` dans `docker-compose.yml`). Si un pic
+- **Mémoire** : le conteneur est plafonné à 768 Mo, swap compris (`mem_limit` / `memswap_limit` dans `docker-compose.yml`). Si un pic
   dépasse, Docker le redémarre et la file reprend (`reprise.py`). Modifier ces valeurs demande de **recréer** le conteneur
   (UGOS > Projet > `yt-music` > arrêter puis démarrer, ou `docker compose up -d`) ; la reconstruction de l'image n'est pas nécessaire.
 - **Musiques déjà sur le NAS** : sans SSH, dans DSM > Container Manager > Conteneur > `yt-music-bot` > Détails >
