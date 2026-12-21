@@ -5,6 +5,7 @@ config/cookies.txt
 # Données locales créées par le bot
 config/playlists_suivies.json
 config/file_attente.json
+config/lissage_en_attente.txt
 config/attente/
 .deja_telecharges*.txt
 

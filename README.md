@@ -97,6 +97,15 @@ résultat est contrôlé (durée, niveau) avant de remplacer l'original ; au moi
 
 - **Nouveaux téléchargements** : activé par défaut (une ligne « Volume lissé : … LUFS » apparaît dans les journaux pour chaque musique) ; mets `NORMALISER: "0"` dans `docker-compose.yml` pour le couper (il faut alors recréer le conteneur), et règle
   `CIBLE_LUFS` si tu veux (`-14`, ou `-16` pour plus doux), puis redémarre. Compte quelques secondes de plus par musique.
+- **Lissage de nuit** : le réencodage fait swapper un NAS modeste. Par défaut (`LISSAGE_FENETRE: "02:00-07:00"`), une musique
+  téléchargée en journée garde son volume d'origine ; son chemin est noté dans `config/lissage_en_attente.txt` et elle est lissée
+  la nuit suivante, **une à la fois** (`LISSAGE_PARALLELE: "1"`, tout le conteneur confondu), en priorité basse pour le processeur
+  (`nice`) et le disque (`ionice`). Les journaux disent « reporté à la nuit » puis « Lissage de nuit : … ». Ce qui n'a pas pu être
+  lissé avant 07:00 reprend la nuit suivante. `LISSAGE_FENETRE: ""` : retour au lissage immédiat. La plage peut passer minuit
+  (`23:00-06:00`).
+- **Mémoire** : le conteneur est plafonné à 1,5 Go, swap compris (`mem_limit` / `memswap_limit` dans `docker-compose.yml`). Si un pic
+  dépasse, Docker le redémarre et la file reprend (`reprise.py`). Modifier ces valeurs demande de **recréer** le conteneur
+  (UGOS > Projet > `yt-music` > arrêter puis démarrer, ou `docker compose up -d`) ; la reconstruction de l'image n'est pas nécessaire.
 - **Musiques déjà sur le NAS** : sans SSH, dans DSM > Container Manager > Conteneur > `yt-music-bot` > Détails >
   Terminal > Créer > `bash`. Dans ce terminal, `cd /app` puis les commandes ci-dessous (sans `docker compose run --rm
   playlists`). Pour que ça continue si tu fermes la fenêtre : `nohup python normaliser_bibliotheque.py --appliquer > /music/.lissage.log 2>&1 &`

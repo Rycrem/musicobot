@@ -45,11 +45,33 @@ class Resultat:
     message: str = ""
 
 
+_PREFIXE = None
+
+
+def _prefixe_priorite():
+    """Priorité basse pour ffmpeg : `nice` (processeur) et `ionice -c3` (disque, seulement quand il est libre).
+    ionice est essayé une fois : si le conteneur refuse l'appel système, on s'en passe."""
+    global _PREFIXE
+    if _PREFIXE is None:
+        prefixe = []
+        nice = shutil.which("nice")
+        if nice:
+            prefixe += [nice, "-n", "10"]
+        ionice = shutil.which("ionice")
+        if ionice:
+            try:
+                if subprocess.run([ionice, "-c3", "true"], capture_output=True, timeout=10).returncode == 0:
+                    prefixe = [ionice, "-c3", *prefixe]
+            except (OSError, subprocess.SubprocessError):
+                pass
+        _PREFIXE = prefixe
+    return _PREFIXE
+
+
 def _executer(args, timeout=900):
-    # Priorité basse : le lissage tourne pendant que la musique suivante se télécharge, qui ne doit pas être ralentie.
-    nice = shutil.which("nice")
-    prefixe = [nice, "-n", "10"] if nice else []
-    return subprocess.run([*prefixe, FFMPEG, "-hide_banner", "-nostats", "-y", *args],
+    # Priorité basse : le lissage tourne pendant que la musique suivante se télécharge, qui ne doit pas être ralentie
+    # (ni l'écoute sur le NAS).
+    return subprocess.run([*_prefixe_priorite(), FFMPEG, "-hide_banner", "-nostats", "-y", *args],
                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout)
 

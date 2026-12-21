@@ -215,6 +215,7 @@ class Bot(discord.Client):
         self.salon_top_id = int(sid) if sid.isdigit() else None
         self.prochain_top: float | None = None
         self._top: asyncio.Task | None = None
+        self._lissage: asyncio.Task | None = None   # lissage de nuit des musiques reportées (voir boucle_lissage)
         self.annonces: dict[int, Tache] = {}   # id du message d'annonce -> tâche (bouton Annuler)
         self.conf = conf
         self.terminees = collections.deque(maxlen=30)   # derniers téléchargements finis (API HTTP)
@@ -231,6 +232,11 @@ class Bot(discord.Client):
         self._verif = asyncio.create_task(self.boucle_verif())
         if TOP_HEURE:
             self._top = asyncio.create_task(self.boucle_top())
+        if dl.NORMALISER and dl.FENETRE_LISSAGE:
+            self._lissage = asyncio.create_task(self.boucle_lissage())
+        elif dl.NORMALISER and dl.LISSAGE_FENETRE:
+            dl.log(f"LISSAGE_FENETRE invalide : {dl.LISSAGE_FENETRE!r} (format attendu HH:MM-HH:MM) — "
+                   "le volume est lissé à chaque téléchargement, sans plage horaire.")
         self._api = await api.demarrer(self, self.conf, top, dl.log)   # facultatif : API_TOKEN
 
     async def on_ready(self):
@@ -437,6 +443,24 @@ class Bot(discord.Client):
             except Exception as e:  # noqa: BLE001
                 dl.log(f"Erreur pendant le top du jour : {e}")
             await asyncio.sleep(60)   # évite un double déclenchement dans la même minute
+
+    # ---------------- Lissage de nuit ----------------
+    async def boucle_lissage(self):
+        """Dans la plage LISSAGE_FENETRE, lisse une à une les musiques reportées en journée (playlist.reporter_lissage).
+        Tourne dans un fil : le bot et les téléchargements restent fluides."""
+        await self.wait_until_ready()
+        dl.log(f"Lissage du volume reporté à la nuit : {dl.LISSAGE_FENETRE} "
+               f"({dl.LISSAGE_PARALLELE} à la fois, priorité basse).")
+        while True:
+            attente = dl.secondes_avant_fenetre()
+            if attente > 0:
+                await asyncio.sleep(attente + 5)
+                continue
+            try:
+                await asyncio.to_thread(dl.lisser_en_attente)
+            except Exception as e:  # noqa: BLE001
+                dl.log(f"Erreur pendant le lissage de nuit : {e}")
+            await asyncio.sleep(900)   # dans la plage : on revérifie de temps en temps ; hors plage, on attend la suivante
 
     # ---------------- Affichage /update ----------------
     def construire_embed(self):
