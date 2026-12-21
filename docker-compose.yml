@@ -5,6 +5,10 @@ x-commun: &commun
   # Les fichiers prennent automatiquement le propriétaire du dossier music
   # (visible dans les journaux du conteneur). Pour forcer une valeur, ajoute
   # PUID / PGID dans environment, ex. PUID: "1000" et PGID: "10".
+  # Plafond mémoire du conteneur (swap compris) : le NAS ne swappe plus quand ffmpeg, deno ou python gonflent ;
+  # au pire le conteneur redémarre tout seul (restart) et la file reprend (reprise.py).
+  mem_limit: 1536m
+  memswap_limit: 1536m
   volumes:
     # À ADAPTER : chemin de ton dossier music sur le NAS
     - /volume1/partage/music:/music
@@ -18,7 +22,8 @@ x-reglages: &reglages
   MAJ_BRANCHE: main          # branche suivie (ex. ugreen pour une branche propre à ton NAS)
   FORMAT: m4a                # m4a (rapide) | mp3 | mp4
   NORMALISER: "1"            # 1 = lisse le volume de chaque musique (réencode une fois, un peu plus lent) ; 0 = désactivé
-  LISSAGE_PARALLELE: "2"     # musiques lissées en même temps, pendant que les suivantes se téléchargent (1 à 4)
+  LISSAGE_PARALLELE: "1"     # musiques lissées en même temps, tout le conteneur confondu (1 à 4)
+  LISSAGE_FENETRE: "02:00-07:00"   # plage horaire du lissage : en journée il est reporté à la nuit ; "" = lissé tout de suite
   RECHERCHE_ANTICIPEE: "2"   # recherches YouTube des musiques suivantes lancées d'avance (0 = désactivé)
   CIBLE_LUFS: "-14"          # niveau visé par le lissage (-14 = YouTube / Spotify ; -16 = plus doux)
   SEULEMENT_MA_CHAINE: "0"   # 0 = télécharge toutes les vidéos ; 1 = seulement celles de ta chaîne
